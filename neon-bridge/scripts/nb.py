@@ -13,6 +13,8 @@ touch files. This tool does the mechanical parts around it:
   apply   write the files from the reply into the repo (with backup)
   restore undo one apply
   model   choose a model in the page's model picker
+  start   open/reuse the chat tab, fresh chat, saved setup, model -> ready
+  run     pack + ask + check in one command (--apply also writes)
   setup / pages / inputs / doctor / selftest   helpers
 
 Python 3.8+, standard library only. Every command ends with one status line:
@@ -100,6 +102,32 @@ def load_cfg(work):
 def save_cfg(work, cfg):
     with open(cfg_path(work), "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def profile_path():
+    return os.environ.get("NB_PROFILE") or os.path.join(
+        os.path.expanduser("~"), ".config", "neon-bridge", "profile.json")
+
+
+def load_profile():
+    p = profile_path()
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def update_profile(**kv):
+    """Remember how this chat site is driven, for `nb.py start`."""
+    try:
+        prof = load_profile()
+        prof.update(kv)
+        p = profile_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(prof, f, ensure_ascii=False, indent=2)
+    except (OSError, ValueError):
+        pass
 
 
 def read_text(path):
@@ -301,6 +329,8 @@ Rules:
   you did not change. Never send a unified diff.
 - Never shorten a FILE block. If a complete file would be too long to
   send, use an EDIT block instead.
+- Change only what the task needs. Files listed under "Reference files
+  (READ ONLY)" must not be changed at all.
 - Marker lines start at column 1 and contain nothing else.
 - If you cannot do the task without seeing another file, send only
   @@@NB_NEED lines (one per file) and the DONE marker. You will get them.
@@ -408,11 +438,30 @@ def cmd_pack(args):
             len(listing), ", first %d shown" % len(cut) if more > 0 else "",
             "\n".join(cut)))
 
+    # read-only reference files: shown to the model, never written back
+    refs = list(getattr(args, "ref_files", None) or [])
+    for listing in (getattr(args, "refs_from", None) or []):
+        for line in read_text(listing).splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                refs.append(line)
+    ref_rels = []
+    for f in refs:
+        rel = safe_rel(repo, f)
+        if rel not in ref_rels:
+            ref_rels.append(rel)
+    rels = [r for r in rels if r not in ref_rels]  # read-only wins
+
     parts.append("\n## Files (current content)\n"
                  "Each file is between an @@@NB_SRC line and an "
                  "@@@NB_SRC_END line.\n")
     missing = []
-    for rel in rels:
+    for rel in rels + ref_rels:
+        if ref_rels and rel == ref_rels[0]:
+            parts.append("\n## Reference files (READ ONLY)\n"
+                         "These are shown so you understand the task. Never "
+                         "send FILE, EDIT or DELETE for them; a reply that "
+                         "changes one is rejected.\n")
         full = os.path.join(repo, rel)
         if not os.path.isfile(full):
             missing.append(rel)
@@ -444,7 +493,8 @@ def cmd_pack(args):
                    "--max-chars)" % (len(prompt), args.max_chars))
     path = os.path.join(work, "req-%s.prompt.txt" % rid)
     write_text(path, prompt)
-    meta = {"id": rid, "repo": repo, "files": rels, "task": task,
+    meta = {"id": rid, "repo": repo, "files": rels, "readonly": ref_rels,
+            "task": task,
             "echo": bool(args.echo),
             "followup": bool(args.followup), "chars": len(prompt)}
     write_text(os.path.join(work, "req-%s.meta.json" % rid),
@@ -454,7 +504,8 @@ def cmd_pack(args):
     save_cfg(work, cfg)
     out("prompt file : %s" % path)
     out("request id  : %s" % rid)
-    out("size        : %d chars, %d files" % (len(prompt), len(rels) - len(missing)))
+    out("size        : %d chars, %d files (%d read-only)" % (
+        len(prompt), len(rels) + len(ref_rels) - len(missing), len(ref_rels)))
     out("NB_PACK_OK id=%s" % rid)
 
 
@@ -571,6 +622,9 @@ def cmd_setup(args):
                 "upload_menu": args.upload_menu,
                 "url": snap.get("url") or ""})
     save_cfg(work, cfg)
+    update_profile(input_role=role, input_name=input_name, submit=submit,
+                   upload_name=upload, upload_role=args.upload_role,
+                   upload_menu=args.upload_menu if upload else None)
     out("page        : %s" % page)
     out("url         : %s" % cfg["url"])
     out("input       : %s %r" % (role, input_name))
@@ -607,6 +661,7 @@ def cmd_model(args):
         cfg.update({"model_menu": args.menu, "model_pick": args.pick,
                     "model_verified": True})
         save_cfg(work, cfg)
+        update_profile(model_menu=args.menu, model_pick=args.pick)
         out("already selected: %s" % menus[0]["name"])
         out("NB_MODEL_OK verified=yes")
         return
@@ -646,6 +701,7 @@ def cmd_model(args):
     cfg.update({"model_menu": args.menu, "model_pick": args.pick,
                 "model_verified": verified})
     save_cfg(work, cfg)
+    update_profile(model_menu=args.menu, model_pick=args.pick)
     out("picked      : %s" % hits[0]["name"])
     out("NB_MODEL_OK verified=%s" % ("yes" if verified else "no"))
 
@@ -661,6 +717,86 @@ def check_model(cfg):
     if not ok:
         raise Stop("MODEL_CHANGED the model picker no longer shows %r "
                    "(run: nb.py model again)" % cfg["model_pick"])
+
+
+def origin_of(url):
+    m = re.match(r"^([a-z]+://[^/?#]*)", url or "")
+    return m.group(1) if m else (url or "")
+
+
+def cmd_start(args):
+    """Open (or reuse) the chat tab, start a fresh chat, set it up, pick the
+    model. Everything it needs comes from the saved profile."""
+    work = work_dir(args)
+    prof = load_profile()
+    old = load_cfg(work)
+    for k in ("input_role", "input_name", "submit", "upload_name",
+              "upload_role", "upload_menu", "model_menu", "model_pick"):
+        if k not in prof and old.get(k) is not None:
+            prof[k] = old[k]  # adopt what an earlier manual setup learned
+    url = args.url or prof.get("url") or old.get("url")
+    if not url:
+        raise Stop("NO_URL (first time: nb.py start --url <new-chat address>)")
+    tabs = orca(["tab", "list"]).get("tabs") or []
+    mine = [t for t in tabs if (t.get("url") or "").startswith(origin_of(url))]
+    if mine:
+        page = mine[0].get("browserPageId") or mine[0].get("id")
+        orca(["goto", "--page", page, "--url", url])
+        out("tab         : reused %s" % page)
+    else:
+        page = orca(["tab", "create", "--url", url]).get("browserPageId")
+        out("tab         : opened %s" % page)
+    if not page:
+        raise Stop("TAB_FAILED could not open %s" % url)
+    role = prof.get("input_role") or "textbox"
+    name, end = prof.get("input_name"), time.time() + args.load_wait
+    while True:
+        items, snap = snapshot_refs(page)
+        boxes = [i for i in items if i["role"] == role]
+        if name is not None and [b for b in boxes if b["name"] == name]:
+            break
+        if name is None and len(boxes) == 1:
+            break
+        if time.time() >= end:
+            raise Stop("LOGIN_NEEDED the prompt box did not appear at %s "
+                       "(now at %s). Ask the user to log in inside this Orca "
+                       "browser tab, then run start again"
+                       % (url, snap.get("url") or "?"))
+        time.sleep(3)
+    cmd_setup(argparse.Namespace(
+        work=work, page=page, input_name=name, input_role=role,
+        submit=prof.get("submit"), upload_name=prof.get("upload_name"),
+        upload_role=prof.get("upload_role") or "any",
+        upload_menu=prof.get("upload_menu"), no_upload=False))
+    update_profile(url=url)
+    pick = args.model or prof.get("model_pick")
+    menu = args.model_menu or prof.get("model_menu")
+    model = "(not set; using the page default)"
+    if pick and menu:
+        cmd_model(argparse.Namespace(work=work, page=page, menu=menu,
+                                     pick=pick))
+        model = pick
+    elif pick:
+        raise Stop("MODEL_MENU_UNKNOWN give --model-menu once (part of the "
+                   "name of the button that opens the model picker)")
+    cfg = load_cfg(work)
+    out("NB_START_OK page=%s mode=%s model=%s" % (
+        page, "attach" if cfg.get("upload_name") else "type", model))
+
+
+def cmd_run(args):
+    """pack + ask + check (+ apply with --apply): one round with the model."""
+    cmd_pack(args)
+    work = work_dir(args)
+    rid = load_cfg(work)["last_id"]
+    do_send(work, rid)
+    do_wait(work, rid, args.timeout, args.stall)
+    do_read(work, rid)
+    args.id, args.reply, args.diff = rid, None, True
+    if args.apply:
+        cmd_apply(args)
+    else:
+        cmd_check_cmd(args)
 
 
 def need_cfg(work):
@@ -692,40 +828,54 @@ def box_text(snapshot, name):
     return None
 
 
-def box_holds(page, cfg, token):
-    """True/False: the prompt box still holds `token`. None: cannot tell."""
+def box_state(page, cfg, token):
+    """(held, url). held: True/False = box holds token, None = cannot tell."""
     res = orca(["snapshot", "--page", page, "--interactive"])
     text = box_text(res.get("snapshot"), cfg["input_name"])
-    if text is None:
-        return None
-    return token in text
+    return (None if text is None else token in text), res.get("url") or ""
 
 
-def left_box(page, cfg, token, seconds):
-    """Wait until the box no longer holds the token (= message was sent)."""
+def sent_sign(page, cfg, token, base):
+    """Why we believe the message was sent, or None.
+
+    One sign is enough: the prompt left the input box, the page address
+    changed (a new chat got its id), or the page text grew (the model is
+    answering). A page that renames or hides its input box while it answers
+    makes the first sign unreadable, so the others matter.
+    """
+    held, url = box_state(page, cfg, token)
+    if held is False:
+        return "prompt left the input box"
+    if base["url"] and url and url != base["url"]:
+        return "page address changed"
+    size = page_probe(page, "\x00never")["size"]
+    if size - base["size"] >= 150:
+        return "page text grew"
+    if held is None and size != base["size"]:
+        return "input box changed and page text changed"
+    return None
+
+
+def wait_sent(page, cfg, token, base, seconds):
     end = time.time() + seconds
     while True:
-        held = box_holds(page, cfg, token)
-        if held is False:
-            return True
-        if time.time() >= end:
-            return False
+        why = sent_sign(page, cfg, token, base)
+        if why or time.time() >= end:
+            return why
         time.sleep(2)
 
 
 def do_submit(work, cfg, token):
-    """Press send and make sure the message really left the input box.
+    """Press send and make sure the message really went out.
 
     After a file is attached, many chat pages ignore Enter or keep the send
     button disabled until the upload has finished. So: try, look, try again,
-    then fall back to the other way of sending.
+    then fall back to the other way of sending. Pressing again is harmless
+    once the box is empty, so a missed sign cannot send the prompt twice.
     """
     page = cfg["page"]
-    if box_holds(page, cfg, token) is None:
-        # the box cannot be read on this page: send once, without checking
-        press(page, cfg, cfg["submit"])
-        out("submit      : %s (could not confirm)" % cfg["submit"])
-        return
+    held, url = box_state(page, cfg, token)
+    base = {"url": url, "size": page_probe(page, "\x00never")["size"]}
     ways = [cfg["submit"]]
     items, _ = snapshot_refs(page)
     if cfg["submit"] == "enter":
@@ -735,25 +885,40 @@ def do_submit(work, cfg, token):
             ways.append(named[0])
     else:
         ways.append("enter")
+    pressed = 0
     for way in ways:
         for attempt in range(4):
             try:
                 press(page, cfg, way)
+                pressed += 1
             except Stop as e:
-                out("submit      : %s failed (%s)" % (way, str(e)[:80]))
+                # A send button that is gone or disabled after we pressed
+                # usually means the page is busy answering.
+                why = sent_sign(page, cfg, token, base) if pressed else None
+                if why:
+                    out("submit      : %s (%s)" % (way, why))
+                    return
+                out("submit      : %s not possible (%s)" % (way, str(e)[:70]))
                 time.sleep(5)
                 continue
-            if left_box(page, cfg, token, 8):
-                out("submit      : %s (attempt %d)" % (way, attempt + 1))
+            why = wait_sent(page, cfg, token, base, 8)
+            if why:
+                out("submit      : %s, attempt %d (%s)" % (way, attempt + 1,
+                                                           why))
                 if way != cfg["submit"]:
                     cfg["submit"] = way
                     save_cfg(work, cfg)
+                    update_profile(submit=way)
                     out("submit way saved for next time: %s" % way)
                 return
             time.sleep(5)  # an upload may still be running
-    raise Stop("NOT_SUBMITTED the prompt is still in the input box after "
-               "trying %s (press the send button in the chat tab by hand, "
-               "then run: nb.py wait)" % " and ".join(ways))
+    why = wait_sent(page, cfg, token, base, 20)
+    if why:
+        out("submit      : confirmed late (%s)" % why)
+        return
+    raise Stop("NOT_SUBMITTED no sign that the prompt was sent after trying "
+               "%s (look at the chat tab; if the prompt is still in the box, "
+               "press send by hand; then run: nb.py wait)" % " and ".join(ways))
 
 
 def press(page, cfg, way):
@@ -1123,10 +1288,19 @@ Original task:
 """
 
 
-def plan_changes(repo, parsed, allow_shrink, allow_elision):
+def plan_changes(repo, parsed, allow_shrink, allow_elision, readonly=()):
     """Validate a parsed reply against the repo. Returns list of changes."""
     changes, problems = [], []
     seen = set()
+    touched = list(parsed.get("edits", {})) + list(parsed["files"]) + \
+        list(parsed["delete"])
+    for raw_path in touched:
+        if safe_rel(repo, raw_path) in readonly:
+            problems.append("READ_ONLY %s: this file was given for reference "
+                            "only and must not be changed"
+                            % safe_rel(repo, raw_path))
+    if problems:
+        return [], problems
     for raw_path, pairs in parsed.get("edits", {}).items():
         rel = safe_rel(repo, raw_path)
         if rel in seen:
@@ -1286,7 +1460,8 @@ def cmd_check(args, step="CHECK"):
             work, "need-%s.txt" % rid)))
         return None, None, None, None
     changes, problems = plan_changes(repo, parsed, args.allow_shrink,
-                                     args.allow_elision)
+                                     args.allow_elision,
+                                     meta.get("readonly") or ())
     show_changes(changes, getattr(args, "diff", False))
     if problems:
         for p in problems:
@@ -1367,6 +1542,21 @@ def cmd_restore(args):
     applied = cfg.get("applied") or []
     if not applied:
         raise Stop("NO_BACKUP nothing applied is left to undo")
+    if getattr(args, "all", False):
+        n = 0
+        for rid in reversed(list(applied)):
+            bdir = os.path.join(work, "backup-%s" % rid)
+            mpath = os.path.join(bdir, "manifest.json")
+            if not os.path.exists(mpath):
+                raise Stop("NO_BACKUP for id %s (undone so far: %d)" % (rid, n))
+            undo_from_backup(bdir, json.loads(read_text(mpath)))
+            os.rename(mpath, os.path.join(bdir, "manifest.restored.json"))
+            cfg["applied"] = cfg["applied"][:-1]
+            save_cfg(work, cfg)
+            out("undone      : %s" % rid)
+            n += 1
+        out("NB_RESTORE_OK all=%d" % n)
+        return
     rid = args.id or applied[-1]
     if rid != applied[-1]:
         raise Stop("RESTORE_OUT_OF_ORDER id %s is not the latest apply "
@@ -1425,7 +1615,7 @@ def cmd_selftest(args):
             "character, using the reply format.")
     pargs = argparse.Namespace(
         work=work, repo=tmp_repo, task=task, task_file=None,
-        files=[SELFTEST_FILE], files_from=[], id=rid, echo=True,
+        files=[SELFTEST_FILE], files_from=[], ref_files=[], refs_from=[], id=rid, echo=True,
         followup=False, log_file=None, log_lines=300, tree=False,
         tree_max=2000, allow_missing=False, max_chars=MAX_CHARS_DEFAULT)
     cmd_pack(pargs)
@@ -1494,6 +1684,12 @@ def build_parser():
     p.add_argument("--pick", required=True,
                    help="part of the name of the model entry to choose")
 
+    p = add("start", cmd_start, "open the chat tab, new chat, model: ready")
+    p.add_argument("--url", help="address that opens a NEW chat (saved)")
+    p.add_argument("--model", help="model name part to pick (saved)")
+    p.add_argument("--model-menu", help="model picker button name part")
+    p.add_argument("--load-wait", type=int, default=45)
+
     p = add("pack", cmd_pack, "build a prompt file")
     p.add_argument("--repo", required=True)
     p.add_argument("--task")
@@ -1501,6 +1697,10 @@ def build_parser():
     p.add_argument("--files", nargs="*")
     p.add_argument("--files-from", action="append",
                    help="text file with one path per line (may be repeated)")
+    p.add_argument("--ref-files", nargs="*",
+                   help="files the model may read but must not change")
+    p.add_argument("--refs-from", action="append",
+                   help="text file listing read-only files, one per line")
     p.add_argument("--id")
     p.add_argument("--followup", action="store_true")
     p.add_argument("--log-file", help="build/test output to include")
@@ -1510,6 +1710,16 @@ def build_parser():
     p.add_argument("--allow-missing", action="store_true")
     p.add_argument("--max-chars", type=int, default=MAX_CHARS_DEFAULT)
     p.add_argument("--echo", action="store_true", help=argparse.SUPPRESS)
+
+    r = add("run", cmd_run, "pack + ask + check in one go (--apply to write)")
+    for act in p._actions:
+        if act.option_strings and act.dest not in ("help", "work"):
+            r._add_action(act)
+    r.add_argument("--apply", action="store_true")
+    r.add_argument("--timeout", type=int, default=1200)
+    r.add_argument("--stall", type=int, default=600)
+    r.add_argument("--allow-shrink", action="store_true")
+    r.add_argument("--allow-elision", action="store_true")
 
     for name, fn, h in (("send", cmd_send, "send the prompt to the chat page"),
                         ("wait", cmd_wait, "wait for the complete reply"),
@@ -1533,8 +1743,10 @@ def build_parser():
             p.add_argument("--diff", action="store_true",
                            help="print the full diff")
 
-    p = add("restore", cmd_restore, "undo one apply")
+    p = add("restore", cmd_restore, "undo the latest apply (--all: every one)")
     p.add_argument("--id")
+    p.add_argument("--all", action="store_true",
+                   help="undo every apply of this work folder, newest first")
 
     p = add("selftest", cmd_selftest, "round-trip test through the chat page")
     p.add_argument("--manual", action="store_true")

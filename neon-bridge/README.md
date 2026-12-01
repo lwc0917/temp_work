@@ -12,7 +12,45 @@
 | 사람이 해야 하는 것 | 로그인, 작업 지시, 적용 승인. 모델 선택은 자동 시도 후 안 되면 사람이 한다. |
 | 어디까지 검증됐나 | 실제 Gemini 웹 채팅(gemini.google.com)에서 전체 순환 통과. **Gemini Enterprise 화면에서는 아직 미검증** — 아래 "검증 상태" 참고 |
 
-처음 쓰는 순서: `START_PROMPT.md` 의 글을 Orca 안 에이전트에게 붙여 넣는다 → 에이전트가 `RUNBOOK.md` 를 따라 한다.
+쓰는 순서는 두 단계다.
+
+1. **처음 한 번 — 연결 확인.** `START_PROMPT.md` 의 글을 Orca 안 에이전트에게 붙여 넣는다 → 에이전트가 `RUNBOOK.md` 3장까지 따라 한다. 이때 입력 방식, 보내기 방식, 모델 선택 방법이 프로필로 저장된다.
+2. **그 뒤로 — 상시 사용.** `bash skill/install.sh` 로 스킬을 설치한다. 이후에는 에이전트가 필요할 때 스스로 채팅 탭을 열고 모델을 맞춘 뒤 Neon 에게 작업을 넘긴다. 아래 "상시 사용" 참고.
+
+## 상시 사용 (스킬)
+
+연결 확인이 끝난 PC 에서 한 번 실행한다.
+
+```bash
+bash skill/install.sh
+```
+
+에이전트 설정 폴더가 있는 곳에만 설치한다. 저장소 안에는 아무것도 쓰지 않는다.
+
+| 설치되는 것 | 위치 | 쓰임 |
+|---|---|---|
+| `with-neon` 스킬 (`SKILL.md` + `nb.py`) | `~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/skills/` | Claude Code, Codex, Gemini CLI 가 필요할 때 읽는 작업 절차 |
+| `/with_neon` 명령 | `~/.gemini/commands/with_neon.toml` | Gemini CLI 에서 `/with_neon <작업>` 으로 직접 호출 |
+| 상시 규칙 문단 | 화면에 출력됨 | `AGENTS.md` / `GEMINI.md` / `CLAUDE.md` 에 붙여 넣으면 에이전트가 막혔을 때 스스로 Neon 을 부른다 |
+
+지우려면 `bash skill/install.sh --remove`.
+
+스킬이 시키는 일은 명령 두 개가 거의 전부다.
+
+```bash
+python3 nb.py start     # 채팅 탭 열기(있으면 재사용) → 새 채팅 → 저장된 입력 방식 적용 → 모델 지정
+python3 nb.py run --repo <저장소> --task-file task.txt --files-from files.txt --apply
+                        # 묶기 → 보내기 → 기다리기 → 읽기 → 검사 → 반영
+```
+
+`start` 가 쓰는 프로필은 `~/.config/neon-bridge/profile.json` 에 있다(`NB_PROFILE` 로 바꿀 수 있다). 채팅 주소, 입력창 이름, 첨부 메뉴 이름, 보내기 방식, 모델 선택 버튼과 모델 이름이 들어 있다. 화면이 바뀌어 `start` 가 실패하면 `RUNBOOK.md` 3장을 다시 해서 프로필을 새로 만든다.
+
+사람이 여전히 해야 하는 것:
+
+- **로그인.** 세션이 끊기면 `start` 가 `LOGIN_NEEDED` 로 멈춘다. Orca 브라우저 탭에서 한 번 로그인하면 된다. 사내 인증(SSO, 2단계 인증)은 에이전트가 대신하지 않는다.
+- **커밋.** 스킬은 커밋과 push 를 하지 않는다.
+
+스킬은 답을 승인 없이 저장소에 반영한다(`--apply`). 에이전트가 원래 파일을 직접 고치는 것과 같은 수준으로 맞춘 것이다. 잘린 답·이상한 경로는 반영 전에 막히고, 되돌리기는 `restore` 와 git 이 맡는다. 반영 전에 눈으로 보고 싶으면 스킬의 3번 명령에서 `--apply` 를 빼면 diff 만 보여 준다.
 
 ## 그림으로 보기
 
@@ -77,8 +115,12 @@ flowchart LR
 | `START_PROMPT.md` | Orca 안 에이전트에게 붙여 넣을 시작 프롬프트 |
 | `RUNBOOK.md` | 에이전트가 따라 하는 실행 지침서. 단계마다 명령·기대 출력·다를 때 할 일 |
 | `scripts/nb.py` | 도구 본체. Python 표준 라이브러리만 쓴다 |
-| `tests/test_nb.py` | 브라우저 없이 도는 단위 테스트 23개 |
+| `tests/test_nb.py` | 브라우저 없이 도는 단위 테스트 24개 |
 | `tests/mock_chat.html` | 연습용 가짜 채팅 페이지. 실제 채팅을 건드리기 전에 Orca 브라우저 조작을 확인한다 |
+| `skill/with-neon/SKILL.md` | 상시 사용 스킬 본문 |
+| `skill/with_neon.toml` | Gemini CLI 의 `/with_neon` 명령 |
+| `skill/AGENTS-snippet.md` | `AGENTS.md` 등에 붙여 넣는 상시 규칙 문단 |
+| `skill/install.sh` | 위 셋을 설치·제거 |
 
 ## 명령 요약
 
@@ -86,17 +128,19 @@ flowchart LR
 
 | 명령 | 하는 일 |
 |---|---|
+| `start [--url <새 채팅 주소>]` | 채팅 탭 열기/재사용, 새 채팅, 저장된 설정 적용, 모델 지정을 한 번에 |
+| `run ... [--apply]` | `pack` + `ask` + `check` 를 한 번에. `--apply` 면 반영까지 |
 | `doctor` | Python, git, Orca CLI 확인 |
 | `pages` | Orca 브라우저 탭 목록 |
 | `inputs` | 페이지의 입력창·버튼 이름 목록 |
 | `setup --page <id>` | 채팅 페이지와 입력창을 기억. `--upload-name` 을 주면 프롬프트를 파일로 첨부 |
 | `model --menu <버튼 이름 일부> --pick <모델 이름 일부>` | 모델 선택 메뉴에서 모델을 고르고, 이후 보낼 때마다 그대로인지 확인 |
 | `selftest` | 까다로운 글자(탭, 들여쓰기, 백틱, 꺾쇠, 한글)가 든 파일을 그대로 돌려받는지 시험 |
-| `pack --repo --task-file --files-from` | 프롬프트 파일 만들기. `--followup`, `--log-file`, `--tree` |
+| `pack --repo --task-file --files-from` | 프롬프트 파일 만들기. `--refs-from`(읽기 전용 파일), `--followup`, `--log-file`, `--tree` |
 | `ask` | 보내기 + 기다리기 + 읽기 (`send`, `wait`, `read` 로 나눠 쓸 수도 있다) |
 | `check [--diff]` | 답 검사, 바뀔 내용 표시 |
 | `apply` | 저장소에 쓰기 (백업 포함) |
-| `restore` | 가장 최근 apply 되돌리기 |
+| `restore [--all]` | 가장 최근 apply 되돌리기. `--all` 은 이 작업 폴더에서 반영한 것을 전부 |
 
 ## 답 형식과 안전장치
 
@@ -117,8 +161,9 @@ flowchart LR
 | FIND 줄이 파일에 없거나 여러 번 나옴 | `EDIT_NO_MATCH`, `EDIT_AMBIGUOUS` |
 | 저장소 밖 경로, `.git` 안 경로, 절대 경로 | `BAD_PATH` |
 | 같은 요청을 두 번 보내려 함 | `ALREADY_SENT` |
-| 보내기를 눌렀는데 프롬프트가 입력창에 그대로 남음 | 최대 4번 다시 누르고, 그래도 안 되면 보내기 버튼(또는 Enter)으로 바꿔 시도한 뒤 `NOT_SUBMITTED` |
+| 보내기를 눌렀는데 보내진 흔적이 없음 | 최대 4번 다시 누르고, 그래도 안 되면 보내기 버튼(또는 Enter)으로 바꿔 시도한 뒤 `NOT_SUBMITTED`. 보내진 것으로 보는 흔적은 셋 중 하나다: 프롬프트가 입력창에서 사라짐, 페이지 주소가 바뀜, 페이지 글자가 늘어남 |
 | 지정한 모델이 화면에서 바뀜 | `MODEL_CHANGED` |
+| 읽기 전용으로 준 파일(`--ref-files`, `--refs-from`)을 모델이 고치려 함 | `READ_ONLY` |
 
 | 파일 가운데나 끝의 15줄 이상 덩어리가 사라짐 | `TAIL_CUT` (위와 같은 표시) |
 | 파일을 통째로 비움 | `EMPTY_FILE` |
@@ -133,7 +178,7 @@ flowchart LR
 
 | 항목 | 상태 | 방법 |
 |---|---|---|
-| 단위 테스트 23개 | 통과 | `python3 tests/test_nb.py` |
+| 단위 테스트 24개 | 통과 | `python3 tests/test_nb.py` |
 | Orca 내장 브라우저로 실제 Gemini 웹 채팅(gemini.google.com) 왕복 | 통과 | `selftest` — 탭·들여쓰기·백틱·꺾쇠·한글이 한 글자도 안 바뀜 |
 | 실제 Gemini 로 코드 수정 → 적용 → 테스트 통과 | 통과 | 실패 테스트 3개짜리 예제 저장소, 1회 왕복 |
 | 실패 로그를 붙인 후속 요청 | 통과 | 같은 채팅에서 2번째 왕복 |
@@ -146,7 +191,11 @@ flowchart LR
 | 프롬프트를 파일로 첨부해 보내기 (버튼 직접 / 메뉴 거쳐서) | 모의 페이지에서만 통과 | 실제 Gemini 는 로그인해야 첨부가 열려 확인 못 함 |
 | 모델 자동 선택 | 모의 페이지에서만 통과 | 실제 Gemini 는 로그아웃 상태에서 모델 메뉴가 안 열려 확인 못 함 |
 | 첨부 직후 보내기가 무시되는 화면 | 모의 페이지에서 통과 | `?slow=12000`(첨부 후 12초간 전송 무시), `?noenter=1`(Enter 로는 안 보내짐) 두 경우 모두 자동으로 보내짐 |
-| **Gemini Enterprise 채팅 화면** | **사용자 환경에서 1회 확인, 일부 수동** | 사용자 보고: 입력창 방식은 글자가 바뀌어 첨부 방식으로 전환됨. 첨부 방식은 왕복 시험을 통과했으나 보내기는 사람이 눌렀다. 그 뒤 보내기 확인·재시도를 넣었고, 이 수정이 실제 화면에서 되는지는 다시 확인해야 한다 |
+| 답하는 동안 입력창 이름이 바뀌고 보내기 버튼이 꺼지는 화면 | 모의 페이지에서 통과 | `?busy=1`. 보낸 뒤 `NOT_SUBMITTED` 로 잘못 멈추던 문제의 재현과 수정 |
+| `start` 로 탭 열기 → 새 채팅 → 설정 → 모델 지정 | 모의 페이지에서 통과 | 탭이 없을 때 새로 열기, 있을 때 재사용, 로그인 안 된 페이지에서 `LOGIN_NEEDED` |
+| `run --apply` 한 왕복 | 모의 페이지에서 통과 | |
+| 저사양 모델이 스킬만 보고 따라 하기 | 통과, 지적 반영 | Claude Haiku 가 `SKILL.md` 로 start → run → 테스트 → 후속 요청 3번 → 멈춤까지 수행. 이때 드러난 문제(테스트 파일까지 고쳐짐, 재시도 횟수 표현, 실패 뒤 되돌리기 절차 없음)를 읽기 전용 파일·`restore --all`·문구 수정으로 고쳤다. 고친 뒤의 스킬은 다시 돌려 보지 않았다 |
+| **Gemini Enterprise 채팅 화면** | **사용자 환경에서 확인, 잔여 문제 있었음** | 사용자 보고: 입력창 방식은 글자가 바뀌어 첨부 방식으로 전환됨. 첨부 방식 왕복 시험 통과. 보내기 자동화도 통과했으나, 잘 보낸 뒤 `NOT_SUBMITTED` 가 뜨는 오탐이 있었다. 그 오탐을 고친 판과 `start`/`run`/스킬은 Gemini Enterprise 화면에서 아직 돌려 보지 못했다 |
 | Gemini 4 Neon 모델의 답 형식 준수 | 미검증 | 위 시험은 로그아웃 상태의 기본 모델로 했다 |
 | 30만 자에 가까운 프롬프트 | 미검증 | 4만 자까지만 시험 |
 | Windows / macOS | 미검증 | |

@@ -105,6 +105,11 @@ async function submit() {
   if (!text.trim()) return;
   box.value = '';
   addMsg('user', text);
+  // ?busy=1 : while answering, the box is renamed and the send button is
+  // disabled, like chat apps that show a "stop" state.
+  const busy = qs.get('busy') === '1';
+  const sendBtn = root.querySelector('#send');
+  if (busy) { box.setAttribute('aria-label', 'Answering...'); sendBtn.disabled = true; }
   const reply = buildReply(text);
   const holder = document.createElement('div');
   holder.className = 'msg model';
@@ -122,6 +127,7 @@ async function submit() {
     await new Promise(r => setTimeout(r, 500));
     code.textContent = reply.slice(0, (i + 1) * step);
   }
+  if (busy) { box.setAttribute('aria-label', 'Enter a prompt here'); sendBtn.disabled = false; }
 }
 
 const modeBtn = root.querySelector('#mode');

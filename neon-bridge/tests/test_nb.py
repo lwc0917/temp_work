@@ -296,6 +296,39 @@ class ApplyTest(Base):
         self.assertEqual(nb.box_text('- textbox "Ask" [ref=e1]', "Ask"), "")
         self.assertIsNone(nb.box_text(snap, "Other"))
 
+    def test_read_only_files_and_restore_all(self):
+        rc, out = run(self.work, "pack", "--repo", self.repo, "--task", "t",
+                      "--id", "aaa111", "--files", "src/a.txt", "src/big.txt",
+                      "--ref-files", "src/big.txt")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 files (1 read-only)", out)
+        text = open(os.path.join(self.work, "req-aaa111.prompt.txt")).read()
+        self.assertLess(text.index("@@@NB_SRC src/a.txt"),
+                        text.index("Reference files (READ ONLY)"))
+        self.assertLess(text.index("Reference files (READ ONLY)"),
+                        text.index("@@@NB_SRC src/big.txt"))
+        bad = self.reply("@@@NB_EDIT_<ID> src/big.txt\n@@@NB_FIND_<ID>\n"
+                         "line 5\n@@@NB_WITH_<ID>\nx\n@@@NB_END_<ID>\n"
+                         "@@@NB_FILE_<ID> src/a.txt\nnew\n@@@NB_END_<ID>\n"
+                         "@@@NB_DONE_<ID>\n", rid="aaa111")
+        rc, out = run(self.work, "apply", "--reply", bad)
+        self.assertEqual(rc, 1)
+        self.assertIn("READ_ONLY src/big.txt", out)
+        self.assertIn("retry_task=", out)
+        self.assertEqual(self.read("src/a.txt"), "one\ntwo\nthree\n")
+        for rid, old, new in (("aaa111", "two", "2"), ("bbb222", "three", "3")):
+            if rid != "aaa111":
+                self.pack("src/a.txt", rid=rid)
+            r = self.reply("@@@NB_EDIT_<ID> src/a.txt\n@@@NB_FIND_<ID>\n%s\n"
+                           "@@@NB_WITH_<ID>\n%s\n@@@NB_END_<ID>\n"
+                           "@@@NB_DONE_<ID>\n" % (old, new), rid=rid)
+            rc, out = run(self.work, "apply", "--id", rid, "--reply", r)
+            self.assertEqual(rc, 0, out)
+        self.assertEqual(self.read("src/a.txt"), "one\n2\n3\n")
+        rc, out = run(self.work, "restore", "--all")
+        self.assertIn("NB_RESTORE_OK all=2", out)
+        self.assertEqual(self.read("src/a.txt"), "one\ntwo\nthree\n")
+
     def test_model_word_match(self):
         self.assertTrue(nb.has_word("current mode Neon 4", "neon"))
         self.assertFalse(nb.has_word("current mode Neonlite", "neon"))
