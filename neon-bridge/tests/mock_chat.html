@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NB Mock Chat</title>
+<style>
+body{font-family:sans-serif;max-width:900px;margin:20px auto}
+#log div.msg{border:1px solid #999;margin:8px 0;padding:8px;white-space:pre-wrap}
+#box{border:2px solid #333;min-height:60px;padding:8px;white-space:pre-wrap}
+pre{background:#eee;padding:8px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>NB Mock Chat</h1>
+<p>Practice page for neon-bridge. It is not a real model. It returns every file it receives with one extra line appended.</p>
+<div id="host"></div>
+<template id="app">
+<style>
+div.msg{border:1px solid #999;margin:8px 0;padding:8px;white-space:pre-wrap}
+pre{background:#eee;padding:8px;overflow:auto}
+</style>
+<div id="log"></div>
+<textarea id="box" rows="4" style="width:100%" aria-label="Enter a prompt here"></textarea>
+<input type="file" id="attach" aria-label="Attach file">
+<button id="tools" aria-label="Upload and tools" hidden>+</button>
+<button id="pick" aria-label="Upload file" hidden>Upload file</button>
+<button id="send" aria-label="Send message">Send</button>
+<button id="mode" aria-label="Open mode picker, current mode Auto">Auto</button>
+<span id="modes" hidden>
+<button role="menuitem" data-mode="Fast">Fast</button>
+<button role="menuitem" data-mode="Neon">Neon 4 (smartest)</button>
+</span>
+</template>
+<script>
+// ?shadow=1 puts the whole chat inside a shadow root, like many real chat apps.
+const useShadow = new URLSearchParams(location.search).get('shadow') === '1';
+const host = document.getElementById('host');
+const root = useShadow ? host.attachShadow({mode: 'open'}) : host;
+root.appendChild(document.getElementById('app').content.cloneNode(true));
+const box = root.querySelector('#box');
+const log = root.querySelector('#log');
+const attach = root.querySelector('#attach');
+// ?menu=1 hides the file input behind a menu button, like real chat apps.
+if (new URLSearchParams(location.search).get('menu') === '1') {
+  const tools = root.querySelector('#tools');
+  const pick = root.querySelector('#pick');
+  attach.hidden = true;
+  tools.hidden = false;
+  tools.addEventListener('click', () => { pick.hidden = !pick.hidden; });
+  pick.addEventListener('click', () => { attach.click(); pick.hidden = true; });
+}
+
+function addMsg(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  log.appendChild(d);
+  return d;
+}
+
+function buildReply(prompt) {
+  const m = prompt.match(/REQUEST ID: ([0-9a-f]+)/);
+  if (!m) return 'No REQUEST ID found in the prompt.';
+  const id = m[1];
+  const echo = prompt.includes('NB_MODE: ECHO');
+  const lines = prompt.split('\n');
+  const out = [];
+  out.push('@@@NB_NOTE_' + id);
+  out.push(echo ? 'Echoing files unchanged.' : 'Mock edit: appended one line to every file.');
+  out.push('@@@NB_END_' + id);
+  let cur = null, buf = [];
+  for (const line of lines) {
+    if (cur === null) {
+      const s = line.match(/^@@@NB_SRC (.+)$/);
+      if (s) { cur = s[1].trim(); buf = []; }
+    } else if (line === '@@@NB_SRC_END') {
+      out.push('@@@NB_FILE_' + id + ' ' + cur);
+      for (const b of buf) out.push(b);
+      if (!echo) out.push('mock-edit ' + id);
+      out.push('@@@NB_END_' + id);
+      cur = null;
+    } else {
+      buf.push(line);
+    }
+  }
+  out.push('@@@NB_DONE_' + id);
+  return out.join('\n');
+}
+
+async function submit() {
+  let text = box.value;
+  if (attach.files.length) {
+    text += '\n' + await attach.files[0].text();
+    attach.value = '';
+  }
+  if (!text.trim()) return;
+  box.value = '';
+  addMsg('user', text);
+  const reply = buildReply(text);
+  const holder = document.createElement('div');
+  holder.className = 'msg model';
+  const label = document.createElement('div');
+  label.textContent = 'text  Copy code';
+  const pre = document.createElement('pre');
+  const code = document.createElement('code');
+  pre.appendChild(code);
+  holder.appendChild(label);
+  holder.appendChild(pre);
+  log.appendChild(holder);
+  // stream the reply in 6 chunks so that waiting logic is exercised
+  const n = 6, step = Math.ceil(reply.length / n);
+  for (let i = 0; i < n; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    code.textContent = reply.slice(0, (i + 1) * step);
+  }
+}
+
+const modeBtn = root.querySelector('#mode');
+const modes = root.querySelector('#modes');
+modeBtn.addEventListener('click', () => { modes.hidden = !modes.hidden; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') modes.hidden = true; });
+for (const m of modes.querySelectorAll('button')) {
+  m.addEventListener('click', () => {
+    modeBtn.textContent = m.dataset.mode;
+    modeBtn.setAttribute('aria-label', 'Open mode picker, current mode ' + m.dataset.mode);
+    modes.hidden = true;
+  });
+}
+root.querySelector('#send').addEventListener('click', submit);
+box.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+});
+</script>
+</body>
+</html>
