@@ -670,6 +670,102 @@ def need_cfg(work):
     return cfg
 
 
+SEND_WORDS = ("send", "submit", "보내기", "전송", "제출")
+
+
+def box_text(snapshot, name):
+    """Text currently inside the text box, read from an Orca snapshot."""
+    lines = (snapshot or "").split("\n")
+    head = re.compile(r'^\s*- textbox "%s" \[[^\]]*\](?:: ?(.*))?$'
+                      % re.escape(name))
+    other = re.compile(r'^\s*- \S.*\[[^\]]*ref=e\d+[^\]]*\]')
+    for i, line in enumerate(lines):
+        m = head.match(line)
+        if not m:
+            continue
+        got = [m.group(1) or ""]
+        for nxt in lines[i + 1:]:
+            if other.match(nxt):
+                break
+            got.append(nxt)
+        return "\n".join(got)
+    return None
+
+
+def box_holds(page, cfg, token):
+    """True/False: the prompt box still holds `token`. None: cannot tell."""
+    res = orca(["snapshot", "--page", page, "--interactive"])
+    text = box_text(res.get("snapshot"), cfg["input_name"])
+    if text is None:
+        return None
+    return token in text
+
+
+def left_box(page, cfg, token, seconds):
+    """Wait until the box no longer holds the token (= message was sent)."""
+    end = time.time() + seconds
+    while True:
+        held = box_holds(page, cfg, token)
+        if held is False:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(2)
+
+
+def do_submit(work, cfg, token):
+    """Press send and make sure the message really left the input box.
+
+    After a file is attached, many chat pages ignore Enter or keep the send
+    button disabled until the upload has finished. So: try, look, try again,
+    then fall back to the other way of sending.
+    """
+    page = cfg["page"]
+    if box_holds(page, cfg, token) is None:
+        # the box cannot be read on this page: send once, without checking
+        press(page, cfg, cfg["submit"])
+        out("submit      : %s (could not confirm)" % cfg["submit"])
+        return
+    ways = [cfg["submit"]]
+    items, _ = snapshot_refs(page)
+    if cfg["submit"] == "enter":
+        named = [i["name"] for i in items if i["role"] == "button" and
+                 any(w in i["name"].lower() for w in SEND_WORDS)]
+        if len(named) == 1:
+            ways.append(named[0])
+    else:
+        ways.append("enter")
+    for way in ways:
+        for attempt in range(4):
+            try:
+                press(page, cfg, way)
+            except Stop as e:
+                out("submit      : %s failed (%s)" % (way, str(e)[:80]))
+                time.sleep(5)
+                continue
+            if left_box(page, cfg, token, 8):
+                out("submit      : %s (attempt %d)" % (way, attempt + 1))
+                if way != cfg["submit"]:
+                    cfg["submit"] = way
+                    save_cfg(work, cfg)
+                    out("submit way saved for next time: %s" % way)
+                return
+            time.sleep(5)  # an upload may still be running
+    raise Stop("NOT_SUBMITTED the prompt is still in the input box after "
+               "trying %s (press the send button in the chat tab by hand, "
+               "then run: nb.py wait)" % " and ".join(ways))
+
+
+def press(page, cfg, way):
+    if way == "enter":
+        box = find_ref(page, cfg["input_role"], cfg["input_name"])
+        orca(["focus", "--page", page, "--element", box])
+        orca(["keypress", "--page", page, "--key", "Enter"])
+    else:
+        btn = find_ref(page, "button", way)
+        orca(["click", "--page", page, "--element", btn])
+
+
 def do_send(work, rid):
     cfg = need_cfg(work)
     page = cfg["page"]
@@ -702,12 +798,7 @@ def do_send(work, rid):
          stdin_text=text)
     # Mark as sent BEFORE submitting: after this point a retry could post twice.
     write_text(sent_flag, time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
-    if cfg["submit"] == "enter":
-        orca(["focus", "--page", page, "--element", box])
-        orca(["keypress", "--page", page, "--key", "Enter"])
-    else:
-        btn = find_ref(page, "button", cfg["submit"])
-        orca(["click", "--page", page, "--element", btn])
+    do_submit(work, cfg, "REQUEST ID: %s" % rid)
     out("sent request %s (%d chars) to page %s" % (rid, len(text), page))
 
 

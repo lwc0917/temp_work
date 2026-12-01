@@ -435,6 +435,7 @@ rm -rf /tmp/neon-bridge
 | `NOT_SET_UP` / `NO_PAGE` | 3장을 건너뛰었다 | S3.2 부터 한다. |
 | `ELEMENT_NOT_UNIQUE` | 입력창·버튼을 못 찾았다 (화면이 바뀜, 로그인 풀림) | 사용자에게 채팅 탭 상태를 확인해 달라고 요청하고 S3.3 을 다시 한다. 또 나오면 멈춘다. |
 | `ALREADY_SENT` | 이 요청은 이미 보냈다 | 다시 보내지 않는다. 아래 "기다리기" 명령을 실행하고, `NB_WAIT_OK` 면 "읽기" 명령을 실행한 뒤 S4.6 으로 간다. `wait` 가 STOP 이면 멈추고 보고한다. |
+| `NOT_SUBMITTED` | 프롬프트를 넣었지만 보내기가 안 됐다 (입력창에 그대로 남아 있다) | 다시 `send`/`ask` 하지 않는다. 사용자에게 "채팅 탭에서 보내기 버튼을 직접 눌러 주세요" 라고 요청하고 "눌렀음" 을 받은 뒤, 아래 "기다리기" → "읽기" 명령을 실행하고 원래 하던 단계의 다음으로 간다. (`selftest` 중이었다면 "읽기" 뒤에 `selftest-verify` 를 실행한다: `. /tmp/neon-bridge/env.sh; python3 "$NB_KIT/scripts/nb.py" selftest-verify`) 그리고 보고에 이 일을 적는다. |
 | `MARKER_ALREADY_ON_PAGE` | 같은 번호의 답이 이미 화면에 있다 | 아래 "읽기" 명령을 실행하고 S4.6 으로 간다. |
 | `INPUT_NOT_UNIQUE` | 입력창 후보가 여럿이거나 없다 | S3.3 의 설명을 따른다. |
 | `NO_BROWSER_TAB` | Orca 브라우저 탭이 하나도 없다 | S3.1 부터 다시 한다. |

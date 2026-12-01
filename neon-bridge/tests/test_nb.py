@@ -285,6 +285,17 @@ class ApplyTest(Base):
         self.assertIn("WARNING     : src/none.txt", out)
         self.assertIn("2 files", out)
 
+    def test_box_text_from_snapshot(self):
+        snap = ('- heading "x" [level=1, ref=e2]\n'
+                '- textbox "Ask" [ref=e24]: hello REQUEST ID: ab12\n\n'
+                'second line\n'
+                '- button "Send message" [ref=e5]\n'
+                '  - generic "REQUEST ID: zz99" [ref=e9] clickable')
+        self.assertEqual(nb.box_text(snap, "Ask"),
+                         "hello REQUEST ID: ab12\n\nsecond line")
+        self.assertEqual(nb.box_text('- textbox "Ask" [ref=e1]', "Ask"), "")
+        self.assertIsNone(nb.box_text(snap, "Other"))
+
     def test_model_word_match(self):
         self.assertTrue(nb.has_word("current mode Neon 4", "neon"))
         self.assertFalse(nb.has_word("current mode Neonlite", "neon"))

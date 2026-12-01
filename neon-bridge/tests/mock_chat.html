@@ -87,7 +87,16 @@ function buildReply(prompt) {
   return out.join('\n');
 }
 
+// ?slow=3000  : after a file is attached, sending is ignored for that many ms
+// ?noenter=1   : the Enter key does not send; only the button does
+const qs = new URLSearchParams(location.search);
+const slowMs = parseInt(qs.get('slow') || '0', 10);
+const noEnter = qs.get('noenter') === '1';
+let busyUntil = 0;
+attach.addEventListener('change', () => { busyUntil = Date.now() + slowMs; });
+
 async function submit() {
+  if (Date.now() < busyUntil) return;
   let text = box.value;
   if (attach.files.length) {
     text += '\n' + await attach.files[0].text();
@@ -128,7 +137,7 @@ for (const m of modes.querySelectorAll('button')) {
 }
 root.querySelector('#send').addEventListener('click', submit);
 box.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+  if (e.key === 'Enter' && !e.shiftKey && !noEnter) { e.preventDefault(); submit(); }
 });
 </script>
 </body>
