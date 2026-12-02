@@ -248,7 +248,7 @@ neon-bridge 에서 저장해 둔 설정(입력 방식, 모델)을 그대로 쓴�
 grep -q NP_BACKEND /tmp/neon-proxy/env.sh || echo 'export NP_BACKEND=browser' >> /tmp/neon-proxy/env.sh; grep NP_BACKEND /tmp/neon-proxy/env.sh
 ```
 
-- `NP_SELFTEST_STOP: SELFTEST_AGENT_FAILED ... NO_DONE_MARKER` 또는 `WRONG_ID_REPLY` 가 **두 번째 요청부터** 나오면: 같은 채팅에 이어 보내기가 안 되는 것이다. 아래를 실행하고 S4.4 를 한 번만 다시 한다.
+- `NP_SELFTEST_STOP: SELFTEST_AGENT_FAILED ...` 안에 `NO_DONE_MARKER`, `WRONG_ID_REPLY`, `ELEMENT_NOT_UNIQUE` 중 하나가 있고 그것이 **두 번째 요청부터** 나오면: 같은 채팅에 이어 보내기가 안 되는 것이다. 아래를 실행하고 S4.4 를 한 번만 다시 한다.
 
 ```bash
 echo 'export NP_HISTORY=full' >> /tmp/neon-proxy/env.sh; echo SAVED
@@ -409,7 +409,7 @@ kill "$(cat /tmp/neon-proxy/serve.pid 2>/dev/null)" 2>/dev/null; rm -rf /tmp/neo
 | `ORCA_CLI_NOT_FOUND` | Orca 터미널 밖에서 실행했다 | 사용자에게 "Orca 안의 터미널에서 실행해야 합니다" 라고 알린다. 길 B 는 쓰지 않는다. |
 | `LOGIN_NEEDED` | 채팅 화면에 입력창이 없다 (로그인 풀림, 화면이 늦게 뜸) | 사용자에게 "Orca 내장 브라우저의 채팅 탭에서 로그인 상태를 확인해 주세요" 라고 요청하고, 답을 받은 뒤 같은 명령을 한 번만 다시 실행한다. 또 나오면 멈춘다. |
 | `MODEL_CHANGED` / `MODEL_MENU_UNKNOWN` | 화면의 모델이 저장한 것과 다르다 | 사용자에게 알리고 neon-bridge RUNBOOK S3.3a 를 다시 하게 한다. 멈춘다. |
-| `ELEMENT_NOT_UNIQUE` / `INPUT_NOT_UNIQUE` | 입력창·버튼을 못 찾았다 | 같은 명령을 한 번만 다시 실행한다. 또 나오면 길 B 를 쓰지 않는다. 보고에 적는다. |
+| `ELEMENT_NOT_UNIQUE` / `INPUT_NOT_UNIQUE` | 입력창·버튼을 못 찾았다 | 첫 요청(`[001]`)에서 나왔으면: 같은 명령을 한 번만 다시 실행하고, 또 나오면 길 B 를 쓰지 않는다. 두 번째 요청부터 나왔으면: `echo 'export NP_HISTORY=full' >> /tmp/neon-proxy/env.sh` 를 실행하고 같은 명령을 한 번만 다시 실행한다. 또 나오면 STOP 줄 전체를 보고에 적고 길 B 를 쓰지 않는다. |
 | `NOT_SUBMITTED` | 글을 넣었지만 보내기가 안 됐다 | 같은 명령을 한 번만 다시 실행한다. 또 나오면 길 B 를 쓰지 않는다. 보고에 적는다. |
 | `ORCA_ERROR` / `ORCA_TIMEOUT` / `ORCA_BAD_OUTPUT` / `PAGE_READ_FAILED` | Orca 브라우저 명령 실패 | 같은 명령을 한 번만 다시 실행한다. 또 나오면 멈추고 보고한다. |
 | `WRONG_ID_REPLY` | 모델이 글의 끝을 못 봤다 (화면이 긴 글을 잘랐다) | 길 B 가 "입력 방식(mode=type)" 이면 사용자에게 "neon-bridge RUNBOOK S3.5 로 첨부 방식으로 바꿔야 합니다" 라고 알리고 멈춘다. 이미 첨부 방식(mode=attach)이면 멈추고 보고한다. |

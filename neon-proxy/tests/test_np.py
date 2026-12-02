@@ -272,6 +272,25 @@ class EngineTest(unittest.TestCase):
         self.assertIn("REPLY FORMAT", be.sent[2])   # repair repeats it all
         self.assertIn("earlier attempt", be.sent[2])
 
+    def test_follow_up_that_cannot_be_sent_moves_to_a_new_chat(self):
+        class Fussy(np.ScriptBackend):
+            def send(self, handle, text, rid):
+                if handle["turn"] >= 1:
+                    raise np.NotSent("ELEMENT_NOT_UNIQUE")
+                return np.ScriptBackend.send(self, handle, text, rid)
+
+        be = Fussy(lambda text, rid, turn: reply(rid, "ok"))
+        eng = np.Engine(be, self.work)
+        eng.complete(self.body([u("one")]))
+        r = eng.complete(self.body([u("one"), a("ok"), u("two")]))
+        self.assertEqual(r["content"], "ok")
+        self.assertIn("REPLY FORMAT", be.sent[1])
+        self.assertIn("[assistant]\nok", be.sent[1])
+        self.assertEqual(eng.history, "full")
+        eng.complete(self.body([u("one"), a("ok"), u("two"), a("ok"),
+                                u("three")]))
+        self.assertEqual(len(be.sent), 3)
+
     def test_full_history_mode_always_opens_a_new_chat(self):
         be = np.ScriptBackend(lambda text, rid, turn: reply(rid, "ok"))
         eng = np.Engine(be, self.work, history="full")

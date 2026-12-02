@@ -54,6 +54,10 @@ class BackendError(Exception):
     """The chat model could not be reached or did not answer usefully."""
 
 
+class NotSent(BackendError):
+    """Failed before anything was sent, so sending again is safe."""
+
+
 LAST_LINE = [""]
 PRINT_LOCK = threading.Lock()
 
@@ -753,11 +757,35 @@ class BrowserBackend:
         return True
 
     def send(self, handle, text, rid):
-        return self.call(self._send, text, rid)
+        self.submitting = False
+        try:
+            return self._send(text, rid)
+        except self.nb.Stop as e:
+            if self.submitting:
+                raise BackendError(str(e))
+            raise NotSent(str(e))
+
+    def _box_name(self, page, cfg):
+        """Name of the prompt box now. Chat pages often rename the box once
+        a conversation has started; then the only text box on the page is
+        taken instead of the saved name."""
+        nb = self.nb
+        items, _ = nb.snapshot_refs(page)
+        boxes = [i["name"] for i in items if i["role"] == cfg["input_role"]]
+        if cfg["input_name"] in boxes:
+            return cfg["input_name"]
+        if len(boxes) == 1:
+            out("input box   : now named %r (saved name %r not on the page)"
+                % (boxes[0], cfg["input_name"]))
+            return boxes[0]
+        raise nb.Stop("ELEMENT_NOT_UNIQUE role=%s name=%r; the page shows %d "
+                      "such element(s): %s" % (cfg["input_role"],
+                                               cfg["input_name"], len(boxes),
+                                               boxes[:5]))
 
     def _send(self, text, rid):
         nb = self.nb
-        cfg = nb.need_cfg(self.work)
+        cfg = dict(nb.need_cfg(self.work))
         page = cfg["page"]
         done = mk("DONE", rid)
         if nb.page_probe(page, done)["found"]:
@@ -765,7 +793,7 @@ class BrowserBackend:
         nb.check_model(cfg)
         ppath = os.path.join(self.work, "np-%s.txt" % rid)
         write_text(ppath, text)
-        nb.find_ref(page, cfg["input_role"], cfg["input_name"])
+        cfg["input_name"] = self._box_name(page, cfg)
         if cfg.get("upload_name"):
             if cfg.get("upload_menu"):
                 menu = nb.find_ref(page, "button", cfg["upload_menu"])
@@ -781,6 +809,7 @@ class BrowserBackend:
         box = nb.find_ref(page, cfg["input_role"], cfg["input_name"])
         nb.orca(["fill", "--page", page, "--element", box, "--value-stdin"],
                 stdin_text=typed)
+        self.submitting = True
         nb.do_submit(self.work, cfg, "Reply id: %s" % rid)
         # Counted after sending: the page may echo the prompt, and a prompt
         # can itself contain marker-like text from files.
@@ -899,7 +928,23 @@ class Engine:
             for attempt in range(self.repairs + 1):
                 self._log(n, rid, "prompt", text)
                 t0 = time.time()
-                cands = self.backend.send(handle, text, rid)
+                try:
+                    cands = self.backend.send(handle, text, rid)
+                except NotSent as e:
+                    if conv is None or attempt:
+                        raise
+                    # The running chat no longer takes input. Nothing was
+                    # sent, so open a new chat with the whole history, and
+                    # stop trying to continue chats from now on.
+                    out("[%03d] could not continue the chat (%s); opening a "
+                        "new chat with the full history, and doing so from "
+                        "now on" % (n, str(e)[:120]))
+                    self.history, conv = "full", None
+                    self.convs.clear()
+                    handle = self.backend.open()
+                    text = render_first(messages, tools, rid)
+                    self._log(n, rid, "prompt", text)
+                    cands = self.backend.send(handle, text, rid)
                 self._log(n, rid, "reply", "\n\n=====\n\n".join(cands))
                 best = None
                 for c in cands:
