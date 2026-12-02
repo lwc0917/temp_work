@@ -58,7 +58,28 @@ function addMsg(cls, text) {
   return d;
 }
 
+// neon-proxy practice: first ask for notes.txt with a tool call, then answer
+// with the first line of the tool result.
+function buildNpReply(prompt) {
+  const ids = [...prompt.matchAll(/Reply id: ([0-9a-f]{6})/g)];
+  const id = ids[ids.length - 1][1];
+  const out = ['@@@NP_BEGIN_' + id];
+  const res = prompt.includes('[tool result') && prompt.match(/^\s+1  (\S+)/m);
+  if (res) {
+    out.push('SECRET=' + res[1]);
+  } else {
+    out.push('Reading the file.');
+    out.push('@@@NP_CALL_' + id + ' read_file');
+    out.push('@@@NP_ARG_' + id + ' path');
+    out.push('notes.txt');
+    out.push('@@@NP_END_' + id);
+  }
+  out.push('@@@NP_DONE_' + id);
+  return out.join('\n');
+}
+
 function buildReply(prompt) {
+  if (/Reply id: [0-9a-f]{6}/.test(prompt)) return buildNpReply(prompt);
   const m = prompt.match(/REQUEST ID: ([0-9a-f]+)/);
   if (!m) return 'No REQUEST ID found in the prompt.';
   const id = m[1];
